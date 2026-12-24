@@ -14,6 +14,15 @@
   "prHourlyLimit": 0,
   "packageRules": [
     {
+      "description": "Group all native dependency updates",
+      "matchFileNames": ["native/**"],
+      "groupName": "native dependencies",
+      "separateMajorMinor": false,
+      "separateMinorPatch": false,
+      "separateMultipleMajor": false,
+      "separateMultipleMinor": false
+    },
+    {
       "matchUpdateTypes": [
         "minor",
         "patch",
