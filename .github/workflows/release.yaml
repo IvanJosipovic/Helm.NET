@@ -22,13 +22,47 @@ jobs:
     needs: get-version
     permissions:
       contents: read
-    uses: IvanJosipovic/templates/.github/workflows/csharp-build-test.yaml@main
+      checks: write
+    uses: ./.github/workflows/managed-test.yaml
     with:
       version: ${{ needs.get-version.outputs.new_release_version }}
 
+  helm-ci:
+    name: Helm CI
+    uses: ./.github/workflows/go-test.yaml
+
+  package:
+    name: Package tested native libraries
+    needs: [get-version, build-test, helm-ci]
+    if: needs.get-version.outputs.new_release_version != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+          cache: false
+
+      - uses: ./.github/actions/pack-native
+        with:
+          version: ${{ needs.get-version.outputs.new_release_version }}
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nuget-packages
+          path: |
+            packages/*.nupkg
+            packages/*.snupkg
+          if-no-files-found: error
+          retention-days: 7
+
   create-release:
     name: Create Release
-    needs: build-test
+    needs: [get-version, build-test, helm-ci, package]
+    if: needs.get-version.outputs.new_release_version != ''
     permissions:
       contents: write
       actions: write
@@ -41,17 +75,40 @@ jobs:
 
   publish-nuget:
     name: Publish NuGet
-    needs: create-release
+    needs: [get-version, create-release]
     if: needs.create-release.outputs.new_release_published == 'true'
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       id-token: write
     steps:
+    - uses: actions/checkout@v7
+    - name: Verify release version
+      env:
+        EXPECTED_VERSION: ${{ needs.get-version.outputs.new_release_version }}
+        RELEASE_VERSION: ${{ needs.create-release.outputs.new_release_version }}
+      run: |
+        test -n "$EXPECTED_VERSION"
+        test "$EXPECTED_VERSION" = "$RELEASE_VERSION"
+    - uses: actions/setup-dotnet@v6
+      with:
+        global-json-file: global.json
+        cache: false
+    - uses: actions/download-artifact@v8
+      with:
+        name: nuget-packages
+        path: packages
     - name: NuGet login
       uses: NuGet/login@v1
       id: login
       with:
         user: IvanJosipovic
-    - uses: IvanJosipovic/templates/.github/actions/csharp-publish-nuget@main
+    - name: Publish NuGet package
       env:
         NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+      shell: bash
+      run: |
+        shopt -s nullglob
+        packages=(packages/*.nupkg)
+        test "${#packages[@]}" -eq 1
+        dotnet nuget push "${packages[0]}" --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY"

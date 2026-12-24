@@ -1,0 +1,51 @@
+name: Managed Build & Test
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        default: 0.0.1-alpha.1
+
+jobs:
+  build-test:
+    name: Build & Test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+          cache: false
+
+      - name: Build solution
+        env:
+          VERSION: ${{ inputs.version }}
+        run: dotnet build Helm.NET.slnx --configuration Release -maxCpuCount:1 -p:Version="${VERSION:-0.0.1-alpha.1}"
+
+      - name: Run managed unit tests
+        run: |
+          for framework in net10.0 net11.0; do
+            dotnet test --project tests/Helm.NET.Tests/Helm.NET.Tests.csproj \
+              --configuration Release --no-build --framework "$framework" \
+              --results-directory "TestResults/$framework" \
+              --coverage-output "$framework.cobertura.xml" \
+              --report-xunit-trx-filename "$framework.trx"
+          done
+
+      - uses: codecov/codecov-action@v7
+        with:
+          files: TestResults/net10.0/net10.0.cobertura.xml,TestResults/net11.0/net11.0.cobertura.xml
+          disable_search: true
+          fail_ci_if_error: true
+
+      - uses: dorny/test-reporter@v3
+        if: success() || failure()
+        with:
+          name: Managed unit tests
+          path: TestResults/**/*.trx
+          reporter: dotnet-trx

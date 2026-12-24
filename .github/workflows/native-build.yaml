@@ -1,0 +1,103 @@
+name: Build native Helm shims
+
+on:
+  workflow_call:
+
+jobs:
+  build:
+    name: Build ${{ matrix.rid }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: win-x64
+            runner: windows-2025
+            goos: windows
+            goarch: amd64
+            output: helmshim.dll
+            cc: gcc
+            shell: msys2 {0}
+            msystem: UCRT64
+            msys-packages: mingw-w64-ucrt-x86_64-gcc
+          - rid: win-arm64
+            runner: windows-11-arm
+            goos: windows
+            goarch: arm64
+            output: helmshim.dll
+            cc: aarch64-w64-mingw32-clang
+            shell: msys2 {0}
+            msystem: CLANGARM64
+            msys-packages: mingw-w64-clang-aarch64-clang
+          - rid: linux-x64
+            runner: ubuntu-22.04
+            goos: linux
+            goarch: amd64
+            output: libhelmshim.so
+            cc: gcc
+            shell: bash
+          - rid: linux-arm64
+            runner: ubuntu-22.04-arm
+            goos: linux
+            goarch: arm64
+            output: libhelmshim.so
+            cc: gcc
+            shell: bash
+          - rid: osx-x64
+            runner: macos-15-intel
+            goos: darwin
+            goarch: amd64
+            output: libhelmshim.dylib
+            cc: clang
+            shell: bash
+          - rid: osx-arm64
+            runner: macos-15
+            goos: darwin
+            goarch: arm64
+            output: libhelmshim.dylib
+            cc: clang
+            shell: bash
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: native/helm-shim/go.mod
+          cache-dependency-path: native/helm-shim/go.sum
+
+      - uses: msys2/setup-msys2@v2
+        if: startsWith(matrix.rid, 'win-')
+        with:
+          msystem: ${{ matrix.msystem }}
+          path-type: inherit
+          install: ${{ matrix.msys-packages }}
+
+      - name: Build and verify native library
+        working-directory: native/helm-shim
+        env:
+          CGO_ENABLED: 1
+          CC: ${{ matrix.cc }}
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          RID: ${{ matrix.rid }}
+          LIBRARY_NAME: ${{ matrix.output }}
+        run: |
+          output="../../src/Helm.NET/runtimes/${RID}/native/${LIBRARY_NAME}"
+          header="${output%.*}.h"
+          mkdir -p "$(dirname "$output")"
+          go build -buildmode=c-shared -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o "$output" .
+          test -s "$output"
+          test -s "$header"
+          grep -Fq 'HelmExecuteV1' "$header"
+          grep -Fq 'HelmFreeResponseV1' "$header"
+          rm "$header"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-${{ matrix.rid }}
+          path: src/Helm.NET/runtimes/${{ matrix.rid }}/native/${{ matrix.output }}
+          if-no-files-found: error
+          retention-days: 7

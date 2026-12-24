@@ -3,39 +3,64 @@ name: Go Shim Tests
 on:
   pull_request:
     types: [opened, reopened, synchronize]
-    paths:
-      - native/helm-shim/**
-      - src/Helm.NET/**
-      - tests/Helm.NET.AotSmoke/**
-      - tests/Helm.NET.Tests.E2E/**
-      - tests/Helm.NET.Tests.E2E.Shared/**
-      - tests/Helm.NET.Tests.E2E.AOT/**
-      - Helm.NET.slnx
-      - .github/workflows/go-test.yaml
-      - .github/workflows/aot-smoke.yaml
-      - Directory.Build.props
-      - global.json
-  push:
-    branches:
-      - main
-      - alpha
-      - beta
-    paths:
-      - native/helm-shim/**
-      - src/Helm.NET/**
-      - tests/Helm.NET.AotSmoke/**
-      - tests/Helm.NET.Tests.E2E/**
-      - tests/Helm.NET.Tests.E2E.Shared/**
-      - tests/Helm.NET.Tests.E2E.AOT/**
-      - Helm.NET.slnx
-      - .github/workflows/go-test.yaml
-      - .github/workflows/aot-smoke.yaml
-      - Directory.Build.props
-      - global.json
+  workflow_call:
 
 jobs:
+  changes:
+    name: Detect affected tests
+    runs-on: ubuntu-latest
+    outputs:
+      go: ${{ steps.filter.outputs.go }}
+      managed: ${{ steps.filter.outputs.managed }}
+      aot: ${{ steps.filter.outputs.aot }}
+    steps:
+      - uses: actions/checkout@v7
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 0
+      - id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          go=false
+          managed=false
+          aot=false
+          if [[ "$EVENT_NAME" != "pull_request" ]]; then
+            go=true
+            managed=true
+            aot=true
+          else
+            git diff --no-renames --name-only -z "$BASE_SHA...$HEAD_SHA" > "$RUNNER_TEMP/helm-changed-files"
+            while IFS= read -r -d '' path; do
+              case "$path" in
+                native/helm-shim/*|.github/workflows/go-test.yaml|.github/workflows/native-build.yaml|.github/workflows/release.yaml|.github/actions/pack-native/*)
+                  go=true
+                  managed=true
+                  aot=true
+                  ;;
+                src/Helm.NET/*|tests/Helm.NET.Tests.E2E.Shared/*|Helm.NET.slnx|Directory.Build.props|global.json|testconfig.json)
+                  managed=true
+                  aot=true
+                  ;;
+                tests/Helm.NET.Tests.E2E/*)
+                  managed=true
+                  ;;
+                tests/Helm.NET.AotSmoke/*|tests/Helm.NET.Tests.E2E.AOT/*|.github/workflows/aot-smoke.yaml)
+                  aot=true
+                  ;;
+              esac
+            done < "$RUNNER_TEMP/helm-changed-files"
+          fi
+          echo "go=$go" >> "$GITHUB_OUTPUT"
+          echo "managed=$managed" >> "$GITHUB_OUTPUT"
+          echo "aot=$aot" >> "$GITHUB_OUTPUT"
+
   test:
     name: Test Helm shim
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -63,8 +88,16 @@ jobs:
           flags: go
           fail_ci_if_error: true
 
+  native-build:
+    name: Native shim builds
+    needs: changes
+    if: needs.changes.outputs.managed == 'true' || needs.changes.outputs.aot == 'true'
+    uses: ./.github/workflows/native-build.yaml
+
   managed-kind-e2e:
     name: Managed public API E2E
+    needs: [changes, native-build]
+    if: needs.changes.outputs.managed == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -73,6 +106,11 @@ jobs:
         with:
           global-json-file: global.json
           cache: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: native-linux-x64
+          path: src/Helm.NET/runtimes/linux-x64/native
 
       - uses: helm/kind-action@v1.15.2
 
@@ -83,4 +121,49 @@ jobs:
 
   native-aot:
     name: NativeAOT smoke tests
+    needs: [changes, native-build]
+    if: needs.changes.outputs.aot == 'true'
     uses: ./.github/workflows/aot-smoke.yaml
+
+  package:
+    name: Verify native package
+    needs: [changes, native-build]
+    if: needs.changes.outputs.managed == 'true' || needs.changes.outputs.aot == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+          cache: false
+      - uses: ./.github/actions/pack-native
+        with:
+          version: 0.0.1-alpha.1
+
+  required:
+    name: Helm CI
+    if: always()
+    needs: [changes, test, native-build, managed-kind-e2e, native-aot, package]
+    runs-on: ubuntu-latest
+    env:
+      CHANGES_RESULT: ${{ needs.changes.result }}
+      GO_CHANGED: ${{ needs.changes.outputs.go }}
+      GO_RESULT: ${{ needs.test.result }}
+      NATIVE_RESULT: ${{ needs.native-build.result }}
+      MANAGED_CHANGED: ${{ needs.changes.outputs.managed }}
+      MANAGED_RESULT: ${{ needs.managed-kind-e2e.result }}
+      AOT_CHANGED: ${{ needs.changes.outputs.aot }}
+      AOT_RESULT: ${{ needs.native-aot.result }}
+      PACKAGE_RESULT: ${{ needs.package.result }}
+    steps:
+      - name: Check selected test results
+        run: |
+          if [[ "$CHANGES_RESULT" != "success" ]] ||
+             [[ "$GO_CHANGED" == "true" && "$GO_RESULT" != "success" ]] ||
+             [[ ( "$MANAGED_CHANGED" == "true" || "$AOT_CHANGED" == "true" ) && "$NATIVE_RESULT" != "success" ]] ||
+             [[ ( "$MANAGED_CHANGED" == "true" || "$AOT_CHANGED" == "true" ) && "$PACKAGE_RESULT" != "success" ]] ||
+             [[ "$MANAGED_CHANGED" == "true" && "$MANAGED_RESULT" != "success" ]] ||
+             [[ "$AOT_CHANGED" == "true" && "$AOT_RESULT" != "success" ]]; then
+            echo "::error::One or more selected Helm CI jobs failed or were cancelled."
+            exit 1
+          fi
