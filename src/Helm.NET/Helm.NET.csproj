@@ -26,4 +26,16 @@
     <None Include="runtimes\**\native\libhelmshim.dylib" Pack="true" CopyToOutputDirectory="PreserveNewest" PackagePath="%(Identity)" />
   </ItemGroup>
 
+  <Target Name="ValidateNativeAssets" BeforeTargets="GenerateNuspec">
+    <ItemGroup>
+      <_RequiredNativeAsset Include="runtimes\win-x64\native\helmshim.dll" />
+      <_RequiredNativeAsset Include="runtimes\win-arm64\native\helmshim.dll" />
+      <_RequiredNativeAsset Include="runtimes\linux-x64\native\libhelmshim.so" />
+      <_RequiredNativeAsset Include="runtimes\linux-arm64\native\libhelmshim.so" />
+      <_RequiredNativeAsset Include="runtimes\osx-x64\native\libhelmshim.dylib" />
+      <_RequiredNativeAsset Include="runtimes\osx-arm64\native\libhelmshim.dylib" />
+    </ItemGroup>
+    <Error Condition="!Exists('%(_RequiredNativeAsset.Identity)')" Text="Missing native Helm shim: %(_RequiredNativeAsset.Identity). Build all six runtime libraries before packing." />
+  </Target>
+
 </Project>

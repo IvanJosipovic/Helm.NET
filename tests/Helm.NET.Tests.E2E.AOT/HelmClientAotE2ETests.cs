@@ -9,12 +9,11 @@ public sealed class HelmClientAotE2ETests
     [Fact]
     public void PublicApiScenariosPass()
     {
-        var clusterLifecycle = string.Equals(
-            Environment.GetEnvironmentVariable("HELM_TEST_CLUSTER"),
-            "true",
-            StringComparison.OrdinalIgnoreCase);
+        if (!string.Equals(Environment.GetEnvironmentVariable("HELM_TEST_CLUSTER"), "true", StringComparison.OrdinalIgnoreCase))
+            throw Xunit.Sdk.SkipException.ForSkip("Set HELM_TEST_CLUSTER=true to run the Kind-backed NativeAOT scenarios.");
+
         var helm = new HelmClient(new HelmClientOptions { DefaultNamespace = "helm-net-aot" });
 
-        HelmClientScenarios.RunAll(helm, options => new HelmClient(options), clusterLifecycle);
+        HelmClientScenarios.RunAll(helm, options => new HelmClient(options), clusterLifecycle: true);
     }
 }

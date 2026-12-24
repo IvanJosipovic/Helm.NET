@@ -72,4 +72,15 @@ Chart actions accept values files and inline values, chart version selection, wa
 
 ## Development
 
-The Go shim and pinned Helm dependency are in `native/helm-shim`; runtime libraries are under `src/Helm.NET/runtimes`. Managed tests are in `tests/Helm.NET.Tests`. Shared Kind scenarios run through both the managed and NativeAOT hosts.
+The Go shim and pinned Helm dependency are in `native/helm-shim`. CI builds and tests the native libraries for all six supported runtimes and packages those same artifacts for release.
+
+To run native-backed tests locally, install the Go version specified in `go.mod` and a C compiler, then build the shim for your host runtime. For example, on Windows x64:
+
+```powershell
+cd native\helm-shim
+$env:CGO_ENABLED = "1"
+New-Item -ItemType Directory -Force ..\..\src\Helm.NET\runtimes\win-x64\native | Out-Null
+go build -buildmode=c-shared -o ..\..\src\Helm.NET\runtimes\win-x64\native\helmshim.dll .
+```
+
+For Linux or macOS, use the matching runtime directory and `libhelmshim.so` or `libhelmshim.dylib`. Packaging requires libraries for all six runtimes. Managed tests are in `tests/Helm.NET.Tests`; set `HELM_TEST_CLUSTER=true` with a configured Kind cluster to run the shared managed and NativeAOT end-to-end scenarios.

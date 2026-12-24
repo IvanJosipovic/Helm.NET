@@ -26,9 +26,94 @@ jobs:
     with:
       version: ${{ needs.get-version.outputs.new_release_version }}
 
+  helm-ci:
+    name: Helm CI
+    uses: ./.github/workflows/go-test.yaml
+
+  package:
+    name: Package tested native libraries
+    needs: [get-version, build-test, helm-ci]
+    if: needs.get-version.outputs.new_release_version != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+          cache: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: native-*
+          path: downloaded-native
+
+      - name: Install tested native libraries
+        shell: bash
+        run: |
+          declare -A libraries=(
+            [win-x64]=helmshim.dll
+            [win-arm64]=helmshim.dll
+            [linux-x64]=libhelmshim.so
+            [linux-arm64]=libhelmshim.so
+            [osx-x64]=libhelmshim.dylib
+            [osx-arm64]=libhelmshim.dylib
+          )
+          for rid in "${!libraries[@]}"; do
+            source="downloaded-native/native-${rid}/${libraries[$rid]}"
+            test -s "$source"
+            destination="src/Helm.NET/runtimes/${rid}/native"
+            mkdir -p "$destination"
+            cp "$source" "$destination/"
+          done
+
+      - name: Pack and verify tested libraries
+        env:
+          VERSION: ${{ needs.get-version.outputs.new_release_version }}
+        shell: bash
+        run: |
+          dotnet pack src/Helm.NET/Helm.NET.csproj --configuration Release \
+            -p:Version="$VERSION" -p:ContinuousIntegrationBuild=true --output packages
+          python - <<'PY'
+          import hashlib
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          libraries = {
+              "win-x64": "helmshim.dll",
+              "win-arm64": "helmshim.dll",
+              "linux-x64": "libhelmshim.so",
+              "linux-arm64": "libhelmshim.so",
+              "osx-x64": "libhelmshim.dylib",
+              "osx-arm64": "libhelmshim.dylib",
+          }
+          packages = list(Path("packages").glob("*.nupkg"))
+          if len(packages) != 1:
+              raise SystemExit(f"Expected exactly one NuGet package, found {len(packages)}")
+          with ZipFile(packages[0]) as package:
+              for rid, library in libraries.items():
+                  entry = f"runtimes/{rid}/native/{library}"
+                  source = Path("downloaded-native") / f"native-{rid}" / library
+                  content = package.read(entry)
+                  if not content or hashlib.sha256(content).digest() != hashlib.sha256(source.read_bytes()).digest():
+                      raise SystemExit(f"NuGet native asset does not match the tested artifact: {entry}")
+          PY
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nuget-packages
+          path: |
+            packages/*.nupkg
+            packages/*.snupkg
+          if-no-files-found: error
+          retention-days: 7
+
   create-release:
     name: Create Release
-    needs: build-test
+    needs: [get-version, build-test, helm-ci, package]
+    if: needs.get-version.outputs.new_release_version != ''
     permissions:
       contents: write
       actions: write
@@ -41,17 +126,40 @@ jobs:
 
   publish-nuget:
     name: Publish NuGet
-    needs: create-release
+    needs: [get-version, create-release]
     if: needs.create-release.outputs.new_release_published == 'true'
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       id-token: write
     steps:
+    - uses: actions/checkout@v7
+    - name: Verify release version
+      env:
+        EXPECTED_VERSION: ${{ needs.get-version.outputs.new_release_version }}
+        RELEASE_VERSION: ${{ needs.create-release.outputs.new_release_version }}
+      run: |
+        test -n "$EXPECTED_VERSION"
+        test "$EXPECTED_VERSION" = "$RELEASE_VERSION"
+    - uses: actions/setup-dotnet@v6
+      with:
+        global-json-file: global.json
+        cache: false
+    - uses: actions/download-artifact@v8
+      with:
+        name: nuget-packages
+        path: packages
     - name: NuGet login
       uses: NuGet/login@v1
       id: login
       with:
         user: IvanJosipovic
-    - uses: IvanJosipovic/templates/.github/actions/csharp-publish-nuget@main
+    - name: Publish NuGet package
       env:
         NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+      shell: bash
+      run: |
+        shopt -s nullglob
+        packages=(packages/*.nupkg)
+        test "${#packages[@]}" -eq 1
+        dotnet nuget push "${packages[0]}" --source https://api.nuget.org/v3/index.json --api-key "$NUGET_API_KEY"
