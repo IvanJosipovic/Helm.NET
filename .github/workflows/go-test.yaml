@@ -35,7 +35,7 @@ jobs:
             git diff --no-renames --name-only -z "$BASE_SHA...$HEAD_SHA" > "$RUNNER_TEMP/helm-changed-files"
             while IFS= read -r -d '' path; do
               case "$path" in
-                native/helm-shim/*|.github/workflows/go-test.yaml|.github/workflows/native-build.yaml|.github/workflows/release.yaml)
+                native/helm-shim/*|.github/workflows/go-test.yaml|.github/workflows/native-build.yaml|.github/workflows/release.yaml|.github/actions/pack-native/*)
                   go=true
                   managed=true
                   aot=true
@@ -125,10 +125,25 @@ jobs:
     if: needs.changes.outputs.aot == 'true'
     uses: ./.github/workflows/aot-smoke.yaml
 
+  package:
+    name: Verify native package
+    needs: [changes, native-build]
+    if: needs.changes.outputs.managed == 'true' || needs.changes.outputs.aot == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+          cache: false
+      - uses: ./.github/actions/pack-native
+        with:
+          version: 0.0.1-alpha.1
+
   required:
     name: Helm CI
     if: always()
-    needs: [changes, test, native-build, managed-kind-e2e, native-aot]
+    needs: [changes, test, native-build, managed-kind-e2e, native-aot, package]
     runs-on: ubuntu-latest
     env:
       CHANGES_RESULT: ${{ needs.changes.result }}
@@ -139,12 +154,14 @@ jobs:
       MANAGED_RESULT: ${{ needs.managed-kind-e2e.result }}
       AOT_CHANGED: ${{ needs.changes.outputs.aot }}
       AOT_RESULT: ${{ needs.native-aot.result }}
+      PACKAGE_RESULT: ${{ needs.package.result }}
     steps:
       - name: Check selected test results
         run: |
           if [[ "$CHANGES_RESULT" != "success" ]] ||
              [[ "$GO_CHANGED" == "true" && "$GO_RESULT" != "success" ]] ||
              [[ ( "$MANAGED_CHANGED" == "true" || "$AOT_CHANGED" == "true" ) && "$NATIVE_RESULT" != "success" ]] ||
+             [[ ( "$MANAGED_CHANGED" == "true" || "$AOT_CHANGED" == "true" ) && "$PACKAGE_RESULT" != "success" ]] ||
              [[ "$MANAGED_CHANGED" == "true" && "$MANAGED_RESULT" != "success" ]] ||
              [[ "$AOT_CHANGED" == "true" && "$AOT_RESULT" != "success" ]]; then
             echo "::error::One or more selected Helm CI jobs failed or were cancelled."

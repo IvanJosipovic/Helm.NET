@@ -9,4 +9,5 @@ jobs:
     name: Build & Test
     permissions:
       contents: read
-    uses: IvanJosipovic/templates/.github/workflows/csharp-build-test.yaml@main
+      checks: write
+    uses: ./.github/workflows/managed-test.yaml
